@@ -374,10 +374,11 @@ def ask(req: AskRequest, request: Request):
                 {"query": str(query_vector), "limit": CANDIDATES},
             ).mappings().all()
             keyword_rows = []
+            direct_rows = []
             # A question naming an article directly should find it exactly,
             # even when full-text ranking buries the definition passage.
             for ref in extract_article_refs([{"text": req.question}]):
-                keyword_rows.extend(
+                direct_rows.extend(
                     conn.execute(
                         text(
                             "SELECT id, doc_title, text, "
@@ -392,6 +393,7 @@ def ask(req: AskRequest, request: Request):
                         },
                     ).mappings().all()
                 )
+            keyword_rows.extend(direct_rows)
             keyword_rows.extend(conn.execute(
                 text(
                     "SELECT id, doc_title, text, "
@@ -430,6 +432,12 @@ def ask(req: AskRequest, request: Request):
         top = [candidates[result.index] for result in reranked.results]
     except Exception:
         top = sorted(candidates, key=lambda row: row["score"], reverse=True)[:TOP_K]
+
+    # Passages for an article named in the question are always included;
+    # reranking alone can bury a short definition passage.
+    for row in direct_rows[:2]:
+        if row["id"] not in {r["id"] for r in top}:
+            top.insert(0, dict(row))
 
     # Cross-reference expansion: rulebook answers often depend on a cited
     # article (a definition three chunks away, say). Pull passages that
