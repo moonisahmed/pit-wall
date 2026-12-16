@@ -1,0 +1,17 @@
+[project]
+name = "pit-wall-backend"
+version = "0.1.0"
+description = "FastAPI backend for Pit Wall F1 document Q&A"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "cohere>=5.11",
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.2",
+    "pydantic>=2.7",
+    "pypdf>=5.0",
+]
+
+[tool.vercel]
+entrypoint = "app.main:app"

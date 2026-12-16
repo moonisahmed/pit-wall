@@ -1,0 +1,18 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: north
+      POSTGRES_PASSWORD: north
+      POSTGRES_DB: north
+    ports: ["5432:5432"]
+    volumes:
+      - ./backend/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+  api:
+    build: ./backend
+    environment:
+      COHERE_API_KEY: ${COHERE_API_KEY:?set COHERE_API_KEY}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN}
+      DATABASE_URL: postgresql+psycopg://north:north@db:5432/north
+    ports: ["8000:8000"]
+    depends_on: [db]

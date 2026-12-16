@@ -1,0 +1,418 @@
+"""Pit Wall: fan-facing F1 document Q&A with Cohere Embed + Command, FastAPI + pgvector.
+
+Pipeline: chunk -> embed (search_document) -> pgvector store;
+question -> embed (search_query) -> cosine top-k -> Command A with documents
+-> cited answer.
+
+The public demo intentionally exposes only document listing and question
+answering. Ingestion and sample seeding require an admin token so visitors
+cannot alter the corpus or spend the owner's Cohere credits on ingestion.
+"""
+
+import hmac
+import io
+import os
+import time
+import urllib.request
+import time
+from collections import defaultdict, deque
+from functools import lru_cache
+from pathlib import Path
+from threading import Lock
+
+import cohere
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+from sqlalchemy import create_engine, text
+from pypdf import PdfReader
+from sqlalchemy.pool import NullPool
+
+EMBED_MODEL = "embed-v4.0"
+CHAT_MODEL = "command-a-03-2025"
+TOP_K = 4
+THRESHOLD = 0.30
+ASK_RATE_LIMIT = int(os.environ.get("ASK_RATE_LIMIT_PER_HOUR", "30"))
+ASK_RATE_WINDOW_SECONDS = 3600
+SAMPLE_DOCS_DIR = Path(__file__).parent / "sample_docs"
+
+# Official 2027 FIA Formula 1 Regulations, fetched from fia.com at seed time
+# so the corpus can be refreshed when a new issue is published. The text is
+# stored only in the database, never committed to this repository.
+FIA_SOURCES = [
+    {
+        "title": "reg_fia2027_section_a_general",
+        "url": "https://www.fia.com/system/files/documents/fia_2027_f1_regulations_-_section_a_general_provisions_-_iss_01_-_2026-12-10.pdf",
+    },
+    {
+        "title": "reg_fia2027_section_b_sporting",
+        "url": "https://www.fia.com/system/files/documents/fia_2027_f1_regulations_-_section_b_sporting_-_iss_02_-_2026-12-10.pdf",
+    },
+]
+
+app = FastAPI(title="Pit Wall")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "https://pitwall.moonisahmed.com",
+    ],
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "X-Admin-Token"],
+)
+
+_ask_history: dict[str, deque[float]] = defaultdict(deque)
+_ask_history_lock = Lock()
+
+
+class IngestRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    text: str = Field(min_length=1, max_length=100_000)
+
+
+COLLECTION_PREFIXES = {
+    "regulations": "reg_",
+    "companion": "companion_",
+    "stewards": "stewards_",
+}
+
+
+def collection_of(doc_title: str) -> str:
+    for name, prefix in COLLECTION_PREFIXES.items():
+        if doc_title.startswith(prefix):
+            return name
+    return "all"
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    collection: str = Field(default="all", pattern="^(all|regulations|companion|stewards)$")
+
+
+def _database_url() -> str:
+    url = os.environ.get(
+        "DATABASE_URL",
+        "postgresql+psycopg://north:north@localhost:5432/north",
+    )
+    if url.startswith("postgres://"):
+        url = "postgresql+psycopg://" + url.removeprefix("postgres://")
+    elif url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url.removeprefix("postgresql://")
+    return url
+
+
+@lru_cache(maxsize=1)
+def get_engine():
+    # NullPool is deliberate for serverless deployments: each invocation
+    # opens the connection it needs instead of retaining a local pool.
+    return create_engine(_database_url(), poolclass=NullPool)
+
+
+@lru_cache(maxsize=1)
+def get_cohere_client():
+    api_key = os.environ.get("COHERE_API_KEY")
+    if not api_key:
+        raise HTTPException(503, "Cohere API key is not configured")
+    return cohere.ClientV2(api_key=api_key)
+
+
+def require_admin(x_admin_token: str | None) -> None:
+    expected = os.environ.get("ADMIN_TOKEN")
+    if not expected:
+        raise HTTPException(503, "Admin access is not configured")
+    if not x_admin_token or not hmac.compare_digest(x_admin_token, expected):
+        raise HTTPException(401, "Invalid admin token")
+
+
+def enforce_ask_rate_limit(request: Request) -> None:
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    client_ip = forwarded_for.split(",")[0].strip() if forwarded_for else ""
+    if not client_ip and request.client:
+        client_ip = request.client.host
+    client_ip = client_ip or "unknown"
+
+    now = time.monotonic()
+    cutoff = now - ASK_RATE_WINDOW_SECONDS
+    with _ask_history_lock:
+        history = _ask_history[client_ip]
+        while history and history[0] <= cutoff:
+            history.popleft()
+        if len(history) >= ASK_RATE_LIMIT:
+            raise HTTPException(429, "Question limit reached. Please try again later.")
+        history.append(now)
+
+
+def extract_cited_document_ids(citations) -> set[str]:
+    """Return document IDs from Cohere's current citation response shape."""
+    return {
+        source.id
+        for citation in (citations or [])
+        for source in (getattr(citation, "sources", None) or [])
+        if getattr(source, "id", None)
+    }
+
+
+def chunk(text_body: str, size: int = 700, overlap: int = 80) -> list[str]:
+    words = text_body.split()
+    chunks, i = [], 0
+    step = max(1, (size - overlap) // 6)
+    while i < len(words):
+        chunks.append(" ".join(words[i : i + size // 6]))
+        i += step
+    return [c for c in chunks if len(c) > 40]
+
+
+def ensure_schema(conn) -> None:
+    conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+    conn.execute(
+        text(
+            """
+            CREATE TABLE IF NOT EXISTS passages (
+                id SERIAL PRIMARY KEY,
+                doc_title TEXT NOT NULL,
+                text TEXT NOT NULL,
+                embedding vector(1536) NOT NULL,
+                created_at TIMESTAMPTZ DEFAULT now()
+            )
+            """
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS passages_embedding_idx "
+            "ON passages USING hnsw (embedding vector_cosine_ops)"
+        )
+    )
+
+
+def ingest_document(title: str, body: str, *, replace_existing: bool = False) -> int:
+    passages = chunk(body)
+    if not passages:
+        raise HTTPException(400, "document produced no passages")
+
+    client = get_cohere_client()
+    vectors = []
+    try:
+        # Cohere accepts at most 96 texts per embed request; the FIA
+        # regulations chunk into hundreds of passages.
+        for start in range(0, len(passages), 96):
+            batch = passages[start : start + 96]
+            for attempt in range(2):
+                try:
+                    response = client.embed(
+                        model=EMBED_MODEL,
+                        texts=batch,
+                        input_type="search_document",
+                        embedding_types=["float"],
+                    )
+                    break
+                except Exception as error:
+                    # Trial keys cap embedding tokens per minute; seeding
+                    # the full FIA regulations can brush that limit.
+                    if attempt == 0 and "429" in str(error):
+                        time.sleep(30)
+                        continue
+                    raise
+            vectors.extend(response.embeddings.float_)
+    except Exception as error:
+        raise HTTPException(502, "Embedding service request failed") from error
+
+    try:
+        with get_engine().begin() as conn:
+            ensure_schema(conn)
+            if replace_existing:
+                conn.execute(
+                    text("DELETE FROM passages WHERE doc_title = :title"),
+                    {"title": title},
+                )
+            conn.execute(
+                text(
+                    "INSERT INTO passages (doc_title, text, embedding) "
+                    "VALUES (:title, :passage, :embedding)"
+                ),
+                [
+                    {"title": title, "passage": passage, "embedding": str(vector)}
+                    for passage, vector in zip(passages, vectors)
+                ],
+            )
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise HTTPException(503, "Database request failed") from error
+
+    return len(passages)
+
+
+@app.get("/api/health")
+def health():
+    return {
+        "status": "ok",
+        "cohere_configured": bool(os.environ.get("COHERE_API_KEY")),
+        "database_configured": bool(os.environ.get("DATABASE_URL")),
+        "admin_configured": bool(os.environ.get("ADMIN_TOKEN")),
+    }
+
+
+@app.post("/api/ingest")
+def ingest(
+    req: IngestRequest,
+    x_admin_token: str | None = Header(default=None),
+):
+    require_admin(x_admin_token)
+    return {"ingested": ingest_document(req.title, req.text)}
+
+
+@app.post("/api/admin/seed")
+def seed_samples(x_admin_token: str | None = Header(default=None)):
+    require_admin(x_admin_token)
+    documents = sorted(SAMPLE_DOCS_DIR.glob("*.md"))
+    if not documents:
+        raise HTTPException(500, "Sample documents are missing from the deployment")
+
+    seeded = {}
+    for document in documents:
+        seeded[document.stem] = ingest_document(
+            document.stem,
+            document.read_text(encoding="utf-8"),
+            replace_existing=True,
+        )
+    return {"seeded": seeded, "passages": sum(seeded.values())}
+
+
+def fetch_pdf_text(url: str) -> str:
+    request = urllib.request.Request(url, headers={"User-Agent": "PitWall/1.0"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        data = response.read()
+    reader = PdfReader(io.BytesIO(data))
+    return "\n".join(page.extract_text() or "" for page in reader.pages)
+
+
+@app.post("/api/admin/seed-fia")
+def seed_fia(
+    section: str = "all",
+    x_admin_token: str | None = Header(default=None),
+):
+    require_admin(x_admin_token)
+    if section not in ("all", "a", "b"):
+        raise HTTPException(400, "section must be all, a, or b")
+    sources = [
+        source
+        for source in FIA_SOURCES
+        if section == "all" or source["title"].endswith(f"section_{section}_general")
+        or source["title"].endswith(f"section_{section}_sporting")
+    ]
+    seeded = {}
+    for source in sources:
+        try:
+            body = fetch_pdf_text(source["url"])
+        except Exception as error:
+            raise HTTPException(502, f"Could not fetch {source['title']}") from error
+        seeded[source["title"]] = ingest_document(
+            source["title"], body, replace_existing=True
+        )
+    return {"seeded": seeded, "passages": sum(seeded.values())}
+
+
+@app.post("/api/ask")
+def ask(req: AskRequest, request: Request):
+    enforce_ask_rate_limit(request)
+    client = get_cohere_client()
+
+    try:
+        query_embedding = client.embed(
+            model=EMBED_MODEL,
+            texts=[req.question],
+            input_type="search_query",
+            embedding_types=["float"],
+        )
+    except Exception as error:
+        raise HTTPException(502, "Embedding service request failed") from error
+
+    query_vector = query_embedding.embeddings.float_[0]
+    try:
+        with get_engine().connect() as conn:
+            prefix = COLLECTION_PREFIXES.get(req.collection)
+            where = "WHERE doc_title LIKE :prefix " if prefix else ""
+            params = {"query": str(query_vector), "limit": TOP_K}
+            if prefix:
+                params["prefix"] = prefix + "%"
+            rows = conn.execute(
+                text(
+                    "SELECT id, doc_title, text, "
+                    "1 - (embedding <=> :query) AS score "
+                    f"FROM passages {where}"
+                    "ORDER BY embedding <=> :query LIMIT :limit"
+                ),
+                params,
+            ).mappings().all()
+    except Exception as error:
+        raise HTTPException(503, "Database request failed") from error
+
+    top = [row for row in rows if row["score"] >= THRESHOLD]
+    if not top:
+        return {
+            "answer": "I don't know - no passage in the documents covers that.",
+            "sources": [],
+        }
+
+    documents = [
+        {"id": str(row["id"]), "data": {"text": row["text"]}} for row in top
+    ]
+    try:
+        response = client.chat(
+            model=CHAT_MODEL,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "You are Pit Wall, a fan-facing Formula 1 explainer. "
+                        "Answer only from the provided documents and cite the "
+                        "passages you use. Some documents are the official "
+                        "2027 FIA Formula 1 Regulations; others are "
+                        "plain-language sample summaries and fictional "
+                        "sample stewards decisions. Never present the "
+                        "sample material as official or as real race "
+                        "events, and name the regulation section or article "
+                        "when the cited passage gives one. "
+                        "If the documents do not cover the question, say so."
+                    ),
+                },
+                {"role": "user", "content": req.question},
+            ],
+            documents=documents,
+        )
+    except Exception as error:
+        raise HTTPException(502, "Answer service request failed") from error
+
+    answer = "".join(
+        part.text for part in response.message.content if part.type == "text"
+    )
+    cited = extract_cited_document_ids(response.message.citations)
+    by_id = {str(row["id"]): row for row in top}
+    sources = [
+        {
+            "doc": by_id[document_id]["doc_title"],
+            "collection": collection_of(by_id[document_id]["doc_title"]),
+            "score": round(by_id[document_id]["score"], 3),
+            "text": by_id[document_id]["text"],
+        }
+        for document_id in cited
+        if document_id in by_id
+    ]
+    return {"answer": answer, "sources": sources}
+
+
+@app.get("/api/documents")
+def documents():
+    try:
+        with get_engine().connect() as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT doc_title, COUNT(*) AS passages FROM passages "
+                    "GROUP BY doc_title ORDER BY doc_title"
+                )
+            ).mappings().all()
+    except Exception as error:
+        raise HTTPException(503, "Database request failed") from error
+    return {"documents": [{**dict(row), "collection": collection_of(row["doc_title"])} for row in rows]}
