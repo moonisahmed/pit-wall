@@ -1,66 +1,29 @@
 import { useEffect, useState } from "react";
 
-type Collection = "all" | "regulations" | "companion" | "stewards";
-type Source = { doc: string; collection: string; score: number; text: string };
-type DocInfo = { doc_title: string; collection: string; passages: number };
+type Source = { doc: string; score: number; text: string };
+type DocInfo = { doc_title: string; passages: number };
 
 const API =
   import.meta.env.VITE_API_URL ??
   (import.meta.env.DEV ? "http://localhost:8000/api" : "/api");
 
 const DESCRIPTION =
-  "Pit Wall is a fan-facing Formula 1 explainer built on retrieval-augmented " +
-  "generation. Ask about the 2027 FIA regulations, what's happening in a race, " +
-  "or how stewards have judged similar incidents, and get answers whose claims " +
-  "cite the source passages used to generate them. When the documents don't " +
-  "cover a question, it says so instead of guessing.";
+  "Pit Wall is a fan-facing Formula 1 regulations explainer built on " +
+  "retrieval-augmented generation over the complete official 2027 FIA " +
+  "Formula 1 Regulations, all six sections. Ask a question and get an answer " +
+  "whose claims cite the source passages used to generate them. When the " +
+  "regulations don't cover a question, it says so instead of guessing.";
 
 const STACK = ["Python", "FastAPI", "React", "TypeScript", "PostgreSQL", "pgvector", "Cohere"];
 
-const MODES: Record<Collection, { label: string; blurb: string; examples: string[] }> = {
-  all: {
-    label: "Everything",
-    blurb: "Search the regulations, race companion, and stewards' precedents together.",
-    examples: [
-      "When can lapped cars unlap themselves?",
-      "Why did everyone pit under the safety car?",
-      "What penalty do unsafe releases usually get?",
-    ],
-  },
-  regulations: {
-    label: "Regulations",
-    blurb:
-      "All six sections of the official 2027 FIA Formula 1 Regulations: General, Sporting, Technical, Financial, and Operational.",
-    examples: [
-      "When can lapped cars unlap themselves under the safety car?",
-      "What happens if a team breaks parc fermé?",
-      "How are time penalties served at a pit stop?",
-      "What is the two compound tyre rule?",
-      "What does the cost cap cover?",
-    ],
-  },
-  companion: {
-    label: "Race companion",
-    blurb: "Strategy and racecraft explainers for following a race live.",
-    examples: [
-      "What is the undercut and when does it work?",
-      "Why is a pit stop cheaper under the safety car?",
-      "What is a DRS train?",
-      "Why does dirty air make passing so hard?",
-    ],
-  },
-  stewards: {
-    label: "Stewards' precedents",
-    blurb:
-      "Sample stewards' decisions showing how similar incidents were judged. These cases are fictional and labelled as samples.",
-    examples: [
-      "What penalty do unsafe releases usually get?",
-      "When is first lap contact just a racing incident?",
-      "What happens after repeated track limits offences?",
-      "How is impeding in qualifying penalised?",
-    ],
-  },
-};
+const EXAMPLES = [
+  "When can lapped cars unlap themselves under the safety car?",
+  "What happens if a team breaks parc fermé?",
+  "How are time penalties served at a pit stop?",
+  "What is the two compound tyre rule?",
+  "What does the cost cap cover?",
+  "What are the power unit allocation limits?",
+];
 
 const DOC_NAMES: Record<string, string> = {
   reg_fia2027_section_a_general: "FIA 2027 Regulations — Section A (General Provisions)",
@@ -69,12 +32,6 @@ const DOC_NAMES: Record<string, string> = {
   reg_fia2027_section_d_financial_teams: "FIA 2027 Regulations — Section D (Financial, Teams)",
   reg_fia2027_section_e_financial_pu: "FIA 2027 Regulations — Section E (Financial, PU Manufacturers)",
   reg_fia2027_section_f_operational: "FIA 2027 Regulations — Section F (Operational)",
-  companion_strategy: "Race Companion: Pit Strategy",
-  companion_tyres_air: "Race Companion: Tyres and Dirty Air",
-  companion_racecraft: "Race Companion: Racecraft and Flags",
-  stewards_unsafe_release: "Sample Decisions: Unsafe Releases",
-  stewards_collisions: "Sample Decisions: Causing a Collision",
-  stewards_track_limits_impeding: "Sample Decisions: Track Limits and Impeding",
 };
 
 function docName(title: string): string {
@@ -89,7 +46,6 @@ function initialDark(): boolean {
 export default function App() {
   const [docs, setDocs] = useState<DocInfo[]>([]);
   const [docsLoaded, setDocsLoaded] = useState(false);
-  const [mode, setMode] = useState<Collection>("all");
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [sources, setSources] = useState<Source[]>([]);
@@ -119,7 +75,7 @@ export default function App() {
       .finally(() => setDocsLoaded(true));
   }, []);
 
-  async function ask(text: string, collection: Collection) {
+  async function ask(text: string) {
     const q = text.trim();
     if (!q || busy) return;
     setBusy(true);
@@ -128,7 +84,7 @@ export default function App() {
       const r = await fetch(`${API}/ask`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: q, collection }),
+        body: JSON.stringify({ question: q }),
       });
       if (r.status === 429) throw new Error("rate limited");
       if (!r.ok) throw new Error(`API returned ${r.status}`);
@@ -148,7 +104,6 @@ export default function App() {
     }
   }
 
-  const visibleDocs = docs.filter((d) => mode === "all" || d.collection === mode);
 
   return (
     <>
@@ -200,20 +155,10 @@ export default function App() {
           <h2 className="section-label" id="ask-label">
             Ask Pit Wall
           </h2>
-          <div className="mode-tabs" role="tablist" aria-label="Question mode">
-            {(Object.keys(MODES) as Collection[]).map((key) => (
-              <button
-                key={key}
-                role="tab"
-                aria-selected={mode === key}
-                className={`mode-tab${mode === key ? " mode-tab-active" : ""}`}
-                onClick={() => setMode(key)}
-              >
-                {MODES[key].label}
-              </button>
-            ))}
-          </div>
-          <p className="mode-blurb">{MODES[mode].blurb}</p>
+          <p className="mode-blurb">
+            All six sections of the official 2027 FIA Formula 1 Regulations: General, Sporting,
+            Technical, Financial, and Operational.
+          </p>
           <div className="ask-card">
             <label className="sr-only" htmlFor="question">
               Your question
@@ -224,28 +169,28 @@ export default function App() {
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) ask(question, mode);
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) ask(question);
               }}
               rows={3}
               maxLength={500}
-              placeholder="Ask about the regulations, the race, or a stewards' call…"
+              placeholder="Ask about the 2027 FIA regulations…"
             />
             <div className="ask-actions">
               <span className="ask-hint">Answers cite their source passages, or say “I don’t know”.</span>
-              <button className="btn btn-primary" onClick={() => ask(question, mode)} disabled={busy || !question.trim()}>
+              <button className="btn btn-primary" onClick={() => ask(question)} disabled={busy || !question.trim()}>
                 {busy ? "Thinking…" : "Ask"}
               </button>
             </div>
           </div>
           <div className="examples" aria-label="Example questions">
-            {MODES[mode].examples.map((example) => (
+            {EXAMPLES.map((example) => (
               <button
                 key={example}
                 className="example-chip"
                 disabled={busy}
                 onClick={() => {
                   setQuestion(example);
-                  ask(example, mode);
+                  ask(example);
                 }}
               >
                 {example}
@@ -267,7 +212,7 @@ export default function App() {
                 <h4 className="sources-label">Sources</h4>
                 {sources.length === 0 ? (
                   <p className="no-sources">
-                    No passage in the documents covered that question, so nothing was cited.
+                    No passage in the regulations covered that question, so nothing was cited.
                   </p>
                 ) : (
                   sources.map((s, i) => (
@@ -289,9 +234,9 @@ export default function App() {
           <h2 className="section-label" id="docs-label">
             Indexed documents
           </h2>
-          {visibleDocs.length > 0 ? (
+          {docs.length > 0 ? (
             <ul className="doc-list">
-              {visibleDocs.map((d) => (
+              {docs.map((d) => (
                 <li className="doc-card" key={d.doc_title}>
                   <span className="doc-title">{docName(d.doc_title)}</span>
                   <span className="doc-meta">
@@ -302,7 +247,7 @@ export default function App() {
             </ul>
           ) : (
             <p className="docs-empty">
-              {docsLoaded ? "No documents are indexed yet." : "Loading documents…"}
+              {docsLoaded ? "The regulations are not indexed yet." : "Loading documents…"}
             </p>
           )}
         </section>

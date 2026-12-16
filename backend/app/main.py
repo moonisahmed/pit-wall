@@ -1,11 +1,11 @@
-"""Pit Wall: fan-facing F1 document Q&A with Cohere Embed + Command, FastAPI + pgvector.
+"""Pit Wall: fan-facing F1 regulations Q&A with Cohere Embed + Command, FastAPI + pgvector.
 
 Pipeline: chunk -> embed (search_document) -> pgvector store;
 question -> embed (search_query) -> cosine top-k -> Command A with documents
 -> cited answer.
 
 The public demo intentionally exposes only document listing and question
-answering. Ingestion and sample seeding require an admin token so visitors
+answering. Ingestion and regulation seeding require an admin token so visitors
 cannot alter the corpus or spend the owner's Cohere credits on ingestion.
 """
 
@@ -14,10 +14,8 @@ import io
 import os
 import time
 import urllib.request
-import time
 from collections import defaultdict, deque
 from functools import lru_cache
-from pathlib import Path
 from threading import Lock
 
 import cohere
@@ -34,7 +32,6 @@ TOP_K = 4
 THRESHOLD = 0.30
 ASK_RATE_LIMIT = int(os.environ.get("ASK_RATE_LIMIT_PER_HOUR", "30"))
 ASK_RATE_WINDOW_SECONDS = 3600
-SAMPLE_DOCS_DIR = Path(__file__).parent / "sample_docs"
 
 # Official 2027 FIA Formula 1 Regulations, fetched from fia.com at seed time
 # so the corpus can be refreshed when a new issue is published. The text is
@@ -93,23 +90,11 @@ class IngestRequest(BaseModel):
     text: str = Field(min_length=1, max_length=100_000)
 
 
-COLLECTION_PREFIXES = {
-    "regulations": "reg_",
-    "companion": "companion_",
-    "stewards": "stewards_",
-}
 
-
-def collection_of(doc_title: str) -> str:
-    for name, prefix in COLLECTION_PREFIXES.items():
-        if doc_title.startswith(prefix):
-            return name
-    return "all"
 
 
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=500)
-    collection: str = Field(default="all", pattern="^(all|regulations|companion|stewards)$")
 
 
 def _database_url() -> str:
@@ -285,23 +270,6 @@ def ingest(
     return {"ingested": ingest_document(req.title, req.text)}
 
 
-@app.post("/api/admin/seed")
-def seed_samples(x_admin_token: str | None = Header(default=None)):
-    require_admin(x_admin_token)
-    documents = sorted(SAMPLE_DOCS_DIR.glob("*.md"))
-    if not documents:
-        raise HTTPException(500, "Sample documents are missing from the deployment")
-
-    seeded = {}
-    for document in documents:
-        seeded[document.stem] = ingest_document(
-            document.stem,
-            document.read_text(encoding="utf-8"),
-            replace_existing=True,
-        )
-    return {"seeded": seeded, "passages": sum(seeded.values())}
-
-
 def fetch_pdf_text(url: str) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "PitWall/1.0"})
     with urllib.request.urlopen(request, timeout=60) as response:
@@ -351,19 +319,14 @@ def ask(req: AskRequest, request: Request):
     query_vector = query_embedding.embeddings.float_[0]
     try:
         with get_engine().connect() as conn:
-            prefix = COLLECTION_PREFIXES.get(req.collection)
-            where = "WHERE doc_title LIKE :prefix " if prefix else ""
-            params = {"query": str(query_vector), "limit": TOP_K}
-            if prefix:
-                params["prefix"] = prefix + "%"
             rows = conn.execute(
                 text(
                     "SELECT id, doc_title, text, "
                     "1 - (embedding <=> :query) AS score "
-                    f"FROM passages {where}"
+                    "FROM passages "
                     "ORDER BY embedding <=> :query LIMIT :limit"
                 ),
-                params,
+                {"query": str(query_vector), "limit": TOP_K},
             ).mappings().all()
     except Exception as error:
         raise HTTPException(503, "Database request failed") from error
@@ -371,7 +334,7 @@ def ask(req: AskRequest, request: Request):
     top = [row for row in rows if row["score"] >= THRESHOLD]
     if not top:
         return {
-            "answer": "I don't know - no passage in the documents covers that.",
+            "answer": "I don't know - no passage in the regulations covers that.",
             "sources": [],
         }
 
@@ -385,16 +348,14 @@ def ask(req: AskRequest, request: Request):
                 {
                     "role": "system",
                     "content": (
-                        "You are Pit Wall, a fan-facing Formula 1 explainer. "
-                        "Answer only from the provided documents and cite the "
-                        "passages you use. Some documents are the official "
-                        "2027 FIA Formula 1 Regulations; others are "
-                        "plain-language sample summaries and fictional "
-                        "sample stewards decisions. Never present the "
-                        "sample material as official or as real race "
-                        "events, and name the regulation section or article "
-                        "when the cited passage gives one. "
-                        "If the documents do not cover the question, say so."
+                        "You are Pit Wall, a fan-facing Formula 1 "
+                        "regulations explainer. Answer only from the "
+                        "provided passages of the official 2027 FIA "
+                        "Formula 1 Regulations and cite the passages you "
+                        "use. Explain in plain language for a fan, and "
+                        "name the regulation section or article when the "
+                        "cited passage gives one. If the regulations do "
+                        "not cover the question, say so."
                     ),
                 },
                 {"role": "user", "content": req.question},
@@ -412,7 +373,6 @@ def ask(req: AskRequest, request: Request):
     sources = [
         {
             "doc": by_id[document_id]["doc_title"],
-            "collection": collection_of(by_id[document_id]["doc_title"]),
             "score": round(by_id[document_id]["score"], 3),
             "text": by_id[document_id]["text"],
         }
@@ -434,4 +394,4 @@ def documents():
             ).mappings().all()
     except Exception as error:
         raise HTTPException(503, "Database request failed") from error
-    return {"documents": [{**dict(row), "collection": collection_of(row["doc_title"])} for row in rows]}
+    return {"documents": [dict(row) for row in rows]}

@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi import HTTPException  # noqa: E402
 
-from app.main import AskRequest, chunk, collection_of, extract_cited_document_ids, require_admin  # noqa: E402
+from app.main import FIA_SOURCES, AskRequest, chunk, extract_cited_document_ids, require_admin  # noqa: E402
 
 
 class ChunkTests(unittest.TestCase):
@@ -50,20 +50,13 @@ class AdminTests(unittest.TestCase):
 
 
 class CollectionTests(unittest.TestCase):
-    def test_maps_document_prefixes_to_collections(self):
-        self.assertEqual(collection_of("reg_fia2027_section_b_sporting"), "regulations")
-        self.assertEqual(collection_of("companion_strategy"), "companion")
-        self.assertEqual(collection_of("stewards_collisions"), "stewards")
-        self.assertEqual(collection_of("other_doc"), "all")
+    def test_fia_sources_cover_all_six_sections(self):
+        self.assertEqual([s["section"] for s in FIA_SOURCES], list("abcdef"))
+        for source in FIA_SOURCES:
+            self.assertTrue(source["url"].startswith("https://www.fia.com/"))
 
-    def test_ask_request_defaults_to_all_and_validates_collection(self):
-        self.assertEqual(AskRequest(question="Why?").collection, "all")
-        self.assertEqual(
-            AskRequest(question="Why?", collection="stewards").collection, "stewards"
-        )
+    def test_ask_request_requires_a_question(self):
+        self.assertEqual(AskRequest(question="Why?").question, "Why?")
         with self.assertRaises(Exception):
-            AskRequest(question="Why?", collection="nope")
+            AskRequest(question="")
 
-
-if __name__ == "__main__":
-    unittest.main()
