@@ -8,11 +8,12 @@ const API =
   (import.meta.env.DEV ? "http://localhost:8000/api" : "/api");
 
 const DESCRIPTION =
-  "Pit Wall is a fan-facing Formula 1 regulations explainer built on " +
-  "retrieval-augmented generation over the complete official 2027 FIA " +
-  "Formula 1 Regulations, all six sections. Ask a question and get an answer " +
-  "whose claims cite the source passages used to generate them. When the " +
-  "regulations don't cover a question, it says so instead of guessing.";
+  "Ever wondered why lapped cars sometimes unlap themselves, or what the " +
+  "cost cap actually covers? Pit Wall lets you ask the 2027 FIA Formula 1 " +
+  "Regulations in plain English and get a clear answer in seconds, with the " +
+  "exact regulation passages cited so you can check the source yourself. " +
+  "And when the rulebook doesn't cover your question, it tells you that " +
+  "instead of making something up.";
 
 const STACK = ["Python", "FastAPI", "React", "TypeScript", "PostgreSQL", "pgvector", "Cohere"];
 
