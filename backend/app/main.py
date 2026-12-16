@@ -205,7 +205,7 @@ def ingest_document(title: str, body: str, *, replace_existing: bool = False) ->
         # regulations chunk into hundreds of passages.
         for start in range(0, len(passages), 96):
             batch = passages[start : start + 96]
-            for attempt in range(2):
+            for attempt in range(6):
                 try:
                     response = client.embed(
                         model=EMBED_MODEL,
@@ -215,13 +215,20 @@ def ingest_document(title: str, body: str, *, replace_existing: bool = False) ->
                     )
                     break
                 except Exception as error:
-                    # Trial keys cap embedding tokens per minute; seeding
-                    # the full FIA regulations can brush that limit.
-                    if attempt == 0 and "429" in str(error):
-                        time.sleep(30)
+                    # Trial keys cap embedding at 100k tokens per minute;
+                    # seeding a large section brushes that limit. The
+                    # error text does not always contain "429", so check
+                    # the status code and message too.
+                    status = getattr(error, "status_code", None)
+                    if attempt < 5 and (status == 429 or "rate limit" in str(error).lower()):
+                        time.sleep(20 * (attempt + 1))
                         continue
                     raise
             vectors.extend(response.embeddings.float_)
+            # Pace batches so large sections stay under the trial limit
+            # instead of relying on retries alone.
+            if start + 96 < len(passages):
+                time.sleep(10)
     except Exception as error:
         raise HTTPException(502, "Embedding service request failed") from error
 
