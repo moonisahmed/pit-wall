@@ -345,6 +345,17 @@ def extract_article_refs(passages) -> list[str]:
     return refs
 
 
+def article_pattern(ref: str) -> str:
+    """Postgres regex matching an article heading or citation.
+
+    Headings in the regulations are bare numbers ("1.2.2"), while citations
+    read "Article 1.2.2". Matching only the citation form finds references
+    to the article, not the article itself. The lookarounds also keep
+    "A1.2.2" (a different article) from matching "1.2.2".
+    """
+    return r"(^|[^A-Za-z0-9.])" + ref.replace(".", r"\.") + r"([^0-9.]|\.(?![0-9])|$)"
+
+
 @app.post("/api/ask")
 def ask(req: AskRequest, request: Request):
     enforce_ask_rate_limit(request)
@@ -383,12 +394,12 @@ def ask(req: AskRequest, request: Request):
                         text(
                             "SELECT id, doc_title, text, "
                             "1 - (embedding <=> :query) AS score "
-                            "FROM passages WHERE text ILIKE :pattern "
+                            "FROM passages WHERE text ~* :pattern "
                             "ORDER BY id LIMIT :limit"
                         ),
                         {
                             "query": str(query_vector),
-                            "pattern": f"%Article {ref}%",
+                            "pattern": article_pattern(ref),
                             "limit": CANDIDATES,
                         },
                     ).mappings().all()
@@ -452,12 +463,12 @@ def ask(req: AskRequest, request: Request):
                             "SELECT id, doc_title, text, "
                             "1 - (embedding <=> :query) AS score "
                             "FROM passages WHERE doc_title = ANY(:docs) "
-                            "AND text ILIKE :pattern ORDER BY id LIMIT 2"
+                            "AND text ~* :pattern ORDER BY id LIMIT 2"
                         ),
                         {
                             "query": str(query_vector),
                             "docs": list({row["doc_title"] for row in top}),
-                            "pattern": f"%Article {ref}%",
+                            "pattern": article_pattern(ref),
                         },
                     ).mappings().all()
                     for row in rows:
