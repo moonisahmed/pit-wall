@@ -10,6 +10,7 @@ cannot alter the corpus or spend the owner's Cohere credits on ingestion.
 """
 
 import hmac
+import re
 import io
 import os
 import time
@@ -334,6 +335,16 @@ def merge_candidates(vector_rows, keyword_rows):
     return list(merged.values())
 
 
+def extract_article_refs(passages) -> list[str]:
+    """Article numbers cited by retrieved passages, in first-seen order."""
+    refs = []
+    for row in passages:
+        for match in re.findall(r"Article\s+(\d+(?:\.\d+)+)", row["text"]):
+            if match not in refs:
+                refs.append(match)
+    return refs
+
+
 @app.post("/api/ask")
 def ask(req: AskRequest, request: Request):
     enforce_ask_rate_limit(request)
@@ -362,7 +373,26 @@ def ask(req: AskRequest, request: Request):
                 ),
                 {"query": str(query_vector), "limit": CANDIDATES},
             ).mappings().all()
-            keyword_rows = conn.execute(
+            keyword_rows = []
+            # A question naming an article directly should find it exactly,
+            # even when full-text ranking buries the definition passage.
+            for ref in extract_article_refs([{"text": req.question}]):
+                keyword_rows.extend(
+                    conn.execute(
+                        text(
+                            "SELECT id, doc_title, text, "
+                            "1 - (embedding <=> :query) AS score "
+                            "FROM passages WHERE text ILIKE :pattern "
+                            "ORDER BY id LIMIT :limit"
+                        ),
+                        {
+                            "query": str(query_vector),
+                            "pattern": f"%Article {ref}%",
+                            "limit": CANDIDATES,
+                        },
+                    ).mappings().all()
+                )
+            keyword_rows.extend(conn.execute(
                 text(
                     "SELECT id, doc_title, text, "
                     "1 - (embedding <=> :query) AS score "
@@ -376,7 +406,7 @@ def ask(req: AskRequest, request: Request):
                     "question": req.question,
                     "limit": CANDIDATES,
                 },
-            ).mappings().all()
+            ).mappings().all())
     except Exception as error:
         raise HTTPException(503, "Database request failed") from error
 
@@ -400,6 +430,33 @@ def ask(req: AskRequest, request: Request):
         top = [candidates[result.index] for result in reranked.results]
     except Exception:
         top = sorted(candidates, key=lambda row: row["score"], reverse=True)[:TOP_K]
+
+    # Cross-reference expansion: rulebook answers often depend on a cited
+    # article (a definition three chunks away, say). Pull passages that
+    # mention each cited article from the same section into the context.
+    refs = extract_article_refs(top)
+    if refs:
+        try:
+            with get_engine().connect() as conn:
+                for ref in refs[:4]:
+                    rows = conn.execute(
+                        text(
+                            "SELECT id, doc_title, text, "
+                            "1 - (embedding <=> :query) AS score "
+                            "FROM passages WHERE doc_title = ANY(:docs) "
+                            "AND text ILIKE :pattern ORDER BY id LIMIT 2"
+                        ),
+                        {
+                            "query": str(query_vector),
+                            "docs": list({row["doc_title"] for row in top}),
+                            "pattern": f"%Article {ref}%",
+                        },
+                    ).mappings().all()
+                    for row in rows:
+                        if row["id"] not in {r["id"] for r in top} and len(top) < TOP_K + 4:
+                            top.append(dict(row))
+        except Exception:
+            pass  # Expansion is best effort; the reranked passages still answer.
 
     documents = [
         {"id": str(row["id"]), "data": {"text": row["text"]}} for row in top
