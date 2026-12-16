@@ -10,10 +10,11 @@ Unofficial fan demo. Not affiliated with the FIA or Formula 1.
 
 ## Modes
 
-- **Regulations** — the official 2027 FIA Formula 1 Regulations, Section A
-  (General Provisions) and Section B (Sporting), fetched from
-  [fia.com](https://www.fia.com/regulation/category/110) at seed time, plus
-  plain-language explainer summaries.
+- **Regulations** — all six sections of the official 2027 FIA Formula 1
+  Regulations (A General Provisions, B Sporting, C Technical, D Financial
+  for Teams, E Financial for PU Manufacturers, F Operational; 667 pages),
+  fetched from [fia.com](https://www.fia.com/regulation/category/110) at
+  seed time. No sample summaries in this mode.
 - **Race companion** — strategy and racecraft explainers: undercut and
   overcut, pit windows, tyre degradation, dirty air, flags, team orders.
 - **Stewards' precedents** — sample stewards' decisions showing how similar
@@ -53,8 +54,13 @@ seed the sample documents and the FIA regulations:
 ```powershell
 $headers = @{ "X-Admin-Token" = $env:ADMIN_TOKEN }
 Invoke-RestMethod -Method Post -Uri "http://localhost:8000/api/admin/seed" -Headers $headers
-Invoke-RestMethod -Method Post -Uri "http://localhost:8000/api/admin/seed-fia?section=a" -Headers $headers
-Invoke-RestMethod -Method Post -Uri "http://localhost:8000/api/admin/seed-fia?section=b" -Headers $headers
+# Sections A, B, D, E, F are small enough for the seed endpoint:
+foreach ($s in "a","b","d","e","f") {
+  Invoke-RestMethod -Method Post -Uri "http://localhost:8000/api/admin/seed-fia?section=$s" -Headers $headers
+}
+# Section C (Technical, 285 pages) is better seeded locally to avoid
+# serverless time limits and embedding rate limits:
+#   set COHERE_API_KEY and DATABASE_URL, then: python scripts/seed_fia.py c
 ```
 
 Frontend:
@@ -76,7 +82,7 @@ under the safety car?"
   collection is one of `all`, `regulations`, `companion`, `stewards`.
 - `POST /api/ingest` — admin only, add a document.
 - `POST /api/admin/seed` — admin only, (re)seed bundled sample documents.
-- `POST /api/admin/seed-fia?section=a|b` — admin only, fetch and (re)seed
+- `POST /api/admin/seed-fia?section=a..f` — admin only, fetch and (re)seed
   the official 2027 FIA regulations from fia.com, one section at a time so
   embedding stays under trial-key rate limits.
 

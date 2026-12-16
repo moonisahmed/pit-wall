@@ -41,12 +41,34 @@ SAMPLE_DOCS_DIR = Path(__file__).parent / "sample_docs"
 # stored only in the database, never committed to this repository.
 FIA_SOURCES = [
     {
+        "section": "a",
         "title": "reg_fia2027_section_a_general",
         "url": "https://www.fia.com/system/files/documents/fia_2027_f1_regulations_-_section_a_general_provisions_-_iss_01_-_2026-12-10.pdf",
     },
     {
+        "section": "b",
         "title": "reg_fia2027_section_b_sporting",
         "url": "https://www.fia.com/system/files/documents/fia_2027_f1_regulations_-_section_b_sporting_-_iss_02_-_2026-12-10.pdf",
+    },
+    {
+        "section": "c",
+        "title": "reg_fia2027_section_c_technical",
+        "url": "https://www.fia.com/system/files/documents/fia_2027_f1_regulations_-_section_c_technical_-_iss_05_-_2026-12-10.pdf",
+    },
+    {
+        "section": "d",
+        "title": "reg_fia2027_section_d_financial_teams",
+        "url": "https://www.fia.com/system/files/documents/fia_2027_f1_regulations_-_section_d_financial_-_f1_teams_-_iss_01_-_2026-12-10.pdf",
+    },
+    {
+        "section": "e",
+        "title": "reg_fia2027_section_e_financial_pu",
+        "url": "https://www.fia.com/system/files/documents/fia_2027_f1_regulations_-_section_e_financial_-_pu_manufacturers_-_iss_01_-_2026-12-10.pdf",
+    },
+    {
+        "section": "f",
+        "title": "reg_fia2027_section_f_operational",
+        "url": "https://www.fia.com/system/files/documents/fia_2027_f1_regulations_-_section_f_operational_-_iss_02_-_2026-12-10.pdf",
     },
 ]
 
@@ -294,13 +316,10 @@ def seed_fia(
     x_admin_token: str | None = Header(default=None),
 ):
     require_admin(x_admin_token)
-    if section not in ("all", "a", "b"):
-        raise HTTPException(400, "section must be all, a, or b")
+    if section not in ("all", "a", "b", "c", "d", "e", "f"):
+        raise HTTPException(400, "section must be all or a to f")
     sources = [
-        source
-        for source in FIA_SOURCES
-        if section == "all" or source["title"].endswith(f"section_{section}_general")
-        or source["title"].endswith(f"section_{section}_sporting")
+        source for source in FIA_SOURCES if section == "all" or source["section"] == section
     ]
     seeded = {}
     for source in sources:

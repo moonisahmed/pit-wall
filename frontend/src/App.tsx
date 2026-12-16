@@ -30,12 +30,13 @@ const MODES: Record<Collection, { label: string; blurb: string; examples: string
   regulations: {
     label: "Regulations",
     blurb:
-      "The official 2027 FIA Formula 1 Regulations (Section A General Provisions and Section B Sporting), plus plain-language explainers.",
+      "All six sections of the official 2027 FIA Formula 1 Regulations: General, Sporting, Technical, Financial, and Operational.",
     examples: [
       "When can lapped cars unlap themselves under the safety car?",
       "What happens if a team breaks parc fermé?",
       "How are time penalties served at a pit stop?",
       "What is the two compound tyre rule?",
+      "What does the cost cap cover?",
     ],
   },
   companion: {
@@ -64,9 +65,10 @@ const MODES: Record<Collection, { label: string; blurb: string; examples: string
 const DOC_NAMES: Record<string, string> = {
   reg_fia2027_section_a_general: "FIA 2027 Regulations — Section A (General Provisions)",
   reg_fia2027_section_b_sporting: "FIA 2027 Regulations — Section B (Sporting)",
-  reg_safety_car: "Explainer: Safety Car and Virtual Safety Car",
-  reg_parc_ferme_penalties: "Explainer: Parc Fermé and Penalties",
-  reg_tyres_points: "Explainer: Tyres and Points",
+  reg_fia2027_section_c_technical: "FIA 2027 Regulations — Section C (Technical)",
+  reg_fia2027_section_d_financial_teams: "FIA 2027 Regulations — Section D (Financial, Teams)",
+  reg_fia2027_section_e_financial_pu: "FIA 2027 Regulations — Section E (Financial, PU Manufacturers)",
+  reg_fia2027_section_f_operational: "FIA 2027 Regulations — Section F (Operational)",
   companion_strategy: "Race Companion: Pit Strategy",
   companion_tyres_air: "Race Companion: Tyres and Dirty Air",
   companion_racecraft: "Race Companion: Racecraft and Flags",
