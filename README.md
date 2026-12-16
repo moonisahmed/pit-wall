@@ -7,8 +7,6 @@ the source passages used to generate them. When the regulations don't
 cover a question, it says so instead of guessing. Real data only: there
 are no sample documents.
 
-Unofficial fan demo. Not affiliated with the FIA or Formula 1.
-
 ## Corpus
 
 All six sections of the official 2027 FIA Formula 1 Regulations, 667 pages:

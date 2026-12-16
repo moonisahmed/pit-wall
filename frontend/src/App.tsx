@@ -256,8 +256,7 @@ export default function App() {
       <footer className="footer">
         <div className="footer-content">
           <span>
-            Built by <a href="https://moonisahmed.com">Moonis Ahmed</a> · Unofficial fan demo, not
-            affiliated with the FIA or Formula 1
+            Built by <a href="https://moonisahmed.com">Moonis Ahmed</a>
           </span>
           <span>
             Regulations via <a href="https://www.fia.com/regulation/category/110">fia.com</a> ·
