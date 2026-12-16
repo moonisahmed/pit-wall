@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi import HTTPException  # noqa: E402
 
-from app.main import FIA_SOURCES, AskRequest, chunk, extract_cited_document_ids, require_admin  # noqa: E402
+from app.main import FIA_SOURCES, AskRequest, chunk, extract_cited_document_ids, merge_candidates, require_admin  # noqa: E402
 
 
 class ChunkTests(unittest.TestCase):
@@ -60,3 +60,12 @@ class CollectionTests(unittest.TestCase):
         with self.assertRaises(Exception):
             AskRequest(question="")
 
+
+
+class MergeCandidatesTest(unittest.TestCase):
+    def test_unions_by_id_keeping_vector_scores(self):
+        vector = [{"id": 1, "score": 0.6}, {"id": 2, "score": 0.5}]
+        keyword = [{"id": 2, "score": 0.5}, {"id": 3, "score": 0.2}]
+        merged = merge_candidates(vector, keyword)
+        self.assertEqual({row["id"] for row in merged}, {1, 2, 3})
+        self.assertEqual(len(merged), 3)

@@ -28,6 +28,8 @@ from sqlalchemy.pool import NullPool
 
 EMBED_MODEL = "embed-v4.0"
 CHAT_MODEL = "command-a-03-2025"
+RERANK_MODEL = "rerank-v3.5"
+CANDIDATES = 20
 TOP_K = 4
 THRESHOLD = 0.30
 ASK_RATE_LIMIT = int(os.environ.get("ASK_RATE_LIMIT_PER_HOUR", "30"))
@@ -191,6 +193,20 @@ def ensure_schema(conn) -> None:
             "ON passages USING hnsw (embedding vector_cosine_ops)"
         )
     )
+    # Hybrid search: a generated tsvector gives exact-match retrieval for
+    # article numbers and defined terms that vector search can miss.
+    conn.execute(
+        text(
+            "ALTER TABLE passages ADD COLUMN IF NOT EXISTS text_search tsvector "
+            "GENERATED ALWAYS AS (to_tsvector('english', text)) STORED"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS passages_text_search_idx "
+            "ON passages USING gin (text_search)"
+        )
+    )
 
 
 def ingest_document(title: str, body: str, *, replace_existing: bool = False) -> int:
@@ -308,6 +324,16 @@ def seed_fia(
     return {"seeded": seeded, "passages": sum(seeded.values())}
 
 
+def merge_candidates(vector_rows, keyword_rows):
+    """Union vector and keyword hits by passage id, keeping vector scores."""
+    merged = {}
+    for row in keyword_rows:
+        merged[row["id"]] = dict(row)
+    for row in vector_rows:
+        merged[row["id"]] = dict(row)
+    return list(merged.values())
+
+
 @app.post("/api/ask")
 def ask(req: AskRequest, request: Request):
     enforce_ask_rate_limit(request)
@@ -325,25 +351,55 @@ def ask(req: AskRequest, request: Request):
 
     query_vector = query_embedding.embeddings.float_[0]
     try:
-        with get_engine().connect() as conn:
-            rows = conn.execute(
+        with get_engine().begin() as conn:
+            ensure_schema(conn)
+            vector_rows = conn.execute(
                 text(
                     "SELECT id, doc_title, text, "
                     "1 - (embedding <=> :query) AS score "
                     "FROM passages "
                     "ORDER BY embedding <=> :query LIMIT :limit"
                 ),
-                {"query": str(query_vector), "limit": TOP_K},
+                {"query": str(query_vector), "limit": CANDIDATES},
+            ).mappings().all()
+            keyword_rows = conn.execute(
+                text(
+                    "SELECT id, doc_title, text, "
+                    "1 - (embedding <=> :query) AS score "
+                    "FROM passages "
+                    "WHERE text_search @@ websearch_to_tsquery('english', :question) "
+                    "ORDER BY ts_rank(text_search, websearch_to_tsquery('english', :question)) DESC "
+                    "LIMIT :limit"
+                ),
+                {
+                    "query": str(query_vector),
+                    "question": req.question,
+                    "limit": CANDIDATES,
+                },
             ).mappings().all()
     except Exception as error:
         raise HTTPException(503, "Database request failed") from error
 
-    top = [row for row in rows if row["score"] >= THRESHOLD]
-    if not top:
+    candidates = merge_candidates(vector_rows, keyword_rows)
+    best_vector = max((row["score"] for row in vector_rows), default=0)
+    if not candidates or (best_vector < THRESHOLD and not keyword_rows):
         return {
             "answer": "I don't know - no passage in the regulations covers that.",
             "sources": [],
         }
+
+    # Rerank the hybrid candidates down to the passages Command will cite.
+    # If reranking is unavailable, fall back to vector order.
+    try:
+        reranked = client.rerank(
+            model=RERANK_MODEL,
+            query=req.question,
+            documents=[row["text"] for row in candidates],
+            top_n=TOP_K,
+        )
+        top = [candidates[result.index] for result in reranked.results]
+    except Exception:
+        top = sorted(candidates, key=lambda row: row["score"], reverse=True)[:TOP_K]
 
     documents = [
         {"id": str(row["id"]), "data": {"text": row["text"]}} for row in top

@@ -26,10 +26,12 @@ seed time.
 - **Backend:** Python, FastAPI. Documents are chunked into passages, embedded
   with Cohere Embed (`embed-v4.0`, `search_document`), and stored in Postgres
   with pgvector (HNSW cosine index).
-- **Asking:** the question is embedded with `search_query`, the top passages
-  are retrieved by cosine similarity, weak matches
-  below a threshold return an explicit refusal, and Cohere Command
-  (`command-a-03-2025`) writes the answer with native citations.
+- **Asking:** the question is embedded with `search_query`; hybrid search
+  merges the top vector matches (pgvector cosine) with the top keyword
+  matches (Postgres full-text search, so article numbers and defined terms
+  are found exactly); Cohere Rerank (`rerank-v3.5`) picks the best passages;
+  weak matches below a threshold return an explicit refusal; and Cohere
+  Command (`command-a-03-2025`) writes the answer with native citations.
 - **Frontend:** React and TypeScript, styled to match moonisahmed.com, with
   example questions, cited source cards, and a light/dark theme.
 - **Guardrails:** ingestion and seeding require an admin token; public
@@ -111,6 +113,6 @@ once with the admin token (Section C locally via `scripts/seed_fia.py`).
 
 - Corpus is the 2027 regulations only; re-seed when the FIA publishes a
   new issue of a section.
-- Retrieval is vector-only; hybrid keyword search and Cohere Rerank are the
-  obvious upgrades, measured with a small eval set.
+- Retrieval quality is not yet measured with an eval set; that is the next
+  step before further tuning.
 - No user accounts; ingestion is admin-token only by design.
