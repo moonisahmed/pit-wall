@@ -59,10 +59,26 @@ $headers = @{ "X-Admin-Token" = $env:ADMIN_TOKEN }
 foreach ($s in "a","b","d","e","f") {
   Invoke-RestMethod -Method Post -Uri "http://localhost:8000/api/admin/seed-fia?section=$s" -Headers $headers
 }
-# Section C (Technical, 285 pages) is better seeded locally to avoid
-# serverless time limits and embedding rate limits:
-#   set COHERE_API_KEY and DATABASE_URL, then: python scripts/seed_fia.py c
 ```
+
+Section C (Technical, 285 pages) is better seeded locally to avoid
+serverless time limits and embedding rate limits. The seed script imports
+the backend, so install its dependencies first:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r backend\requirements.txt
+$env:COHERE_API_KEY = "your-cohere-key"
+$env:DATABASE_URL = "paste-from-vercel-env-vars"
+python scripts\seed_fia.py c
+```
+
+Environment variables must be set in the same PowerShell session that runs
+the script. If activation is blocked by execution policy, run
+`Set-ExecutionPolicy -Scope Process RemoteSigned` first. Any section can be
+seeded this way (`python scripts\seed_fia.py b`), which is also the
+fallback if the seed endpoint hits the embedding rate limit.
 
 Frontend:
 
